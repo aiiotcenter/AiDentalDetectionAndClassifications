@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dental AI</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <img src="/static/logo.png" alt="Logo" class="logo">
+            <h1>Dental AI</h1>
+        </div>
+
+        {% if error %}
+            <p style="color:red; text-align:center;"><strong>{{ error }}</strong></p>
+        {% endif %}
+
+        <div class="main-layout">
+            <div class="left-panel card">
+                <h2>Image Analysis</h2>
+
+                <div class="image-box">
+                    {% if image_url %}
+                        <img id="preview" src="{{ image_url }}" alt="Uploaded image">
+                    {% else %}
+                        <p>Uploaded image will appear here</p>
+                    {% endif %}
+                </div>
+
+                <form method="POST" enctype="multipart/form-data">
+                    <input type="hidden" name="action" value="analyze">
+                    <input type="file" name="image" accept="image/*" required>
+                    <button type="submit">Analyze Image</button>
+                </form>
+
+                <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:10px;">
+                    <button type="button" id="speakAdviceBtn">🔊 Speak Advice</button>
+                    <button type="button" id="speakExplanationBtn">🔊 Speak Explanation</button>
+                    <a href="/report" class="report-btn">📄 Generate Report</a>
+                </div>
+
+                <div class="result-box">
+                    <p><strong>Condition:</strong> {{ condition if condition else "-" }}</p>
+                    <p><strong>Explanation:</strong> <span id="explanationText">{% if explanation %}{{ explanation }}{% else %}-{% endif %}</span></p>
+                    <p><strong>Advice:</strong> <span id="adviceText">{% if advice %}{{ advice }}{% else %}-{% endif %}</span></p>
+                </div>
+
+                <textarea id="autoSpeechText" style="display:none;">{% if auto_speech %}{{ auto_speech }}{% endif %}</textarea>
+            </div>
+
+            <div class="right-panel card">
+                <h2>Dental Chatbot</h2>
+
+                <div id="chatBox" class="chat-box">
+                    {% if chat_history %}
+                        {% for msg in chat_history %}
+                            <div class="user-msg">{{ msg.question }}</div>
+                            <div class="bot-msg">{{ msg.answer }}</div>
+                        {% endfor %}
+                    {% endif %}
+                </div>
+
+                <div class="chat-input-row">
+                    <input type="text" id="questionInput" placeholder="Ask your dental question...">
+                    <button type="button" id="sendBtn">Send</button>
+                </div>
+
+                <div class="chat-input-row" style="margin-top:10px;">
+                    <button type="button" id="startVoiceBtn">🎤 Start Voice</button>
+                    <button type="button" id="stopVoiceBtn">🛑 Stop Voice</button>
+                    <button type="button" id="speakLastReplyBtn">🔊 Speak Last Reply</button>
+                </div>
+
+                <p id="voiceStatus" style="margin-top:10px; font-weight:bold; color:#2e7d32;">Voice is off</p>
+
+                <textarea id="latestReplyText" style="display:none;">{% if chat_history %}{{ chat_history[-1].answer }}{% endif %}</textarea>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let recognition = null;
+        let voiceModeActive = false;
+        let isListening = false;
+        let stopRequested = false;
+
+        function speakText(text, callback=null) {
+            if (!text) {
+                if (callback) callback();
+                return;
+            }
+
+            let clean = String(text).replace(/\*/g, "").trim();
+            if (clean === "" || clean === "-") {
+                if (callback) callback();
+                return;
+            }
+
+            if (!("speechSynthesis" in window)) {
+                alert("Speech is not supported in this browser.");
+                if (callback) callback();
+                return;
+            }
+
+            window.speechSynthesis.cancel();
+
+            let utterance = new SpeechSynthesisUtterance(clean);
+            utterance.lang = "en-US";
+            utterance.rate = 1;
+            utterance.pitch = 1;
+            utterance.volume = 1;
+
+            utterance.onend = function() {
+                if (callback) callback();
+            };
+
+            window.speechSynthesis.speak(utterance);
+        }
+
+        function updateVoiceStatus(message) {
+            document.getElementById("voiceStatus").textContent = message;
+        }
+
+        function appendChat(question, answer) {
+            let chatBox = document.getElementById("chatBox");
+
+            let userDiv = document.createElement("div");
+            userDiv.className = "user-msg";
+            userDiv.textContent = question;
+            chatBox.appendChild(userDiv);
+
+            let botDiv = document.createElement("div");
+            botDiv.className = "bot-msg";
+            botDiv.textContent = answer;
+            chatBox.appendChild(botDiv);
+
+            document.getElementById("latestReplyText").value = answer;
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }
+
+        function sendQuestionToBackend(question, speakReply=false, continueVoice=false) {
+            fetch("/chat", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ question: question })
+            })
+            .then(function(response) {
+                return response.json();
+            })
+            .then(function(data) {
+                appendChat(question, data.answer);
+                document.getElementById("questionInput").value = "";
+
+                if (speakReply) {
+                    speakText(data.answer, function() {
+                        if (continueVoice && voiceModeActive && !stopRequested) {
+                            startListeningLoop();
+                        }
+                    });
+                } else {
+                    if (continueVoice && voiceModeActive && !stopRequested) {
+                        startListeningLoop();
+                    }
+                }
+            })
+            .catch(function(error) {
+                alert("Chat error: " + error);
+                if (continueVoice && voiceModeActive && !stopRequested) {
+                    startListeningLoop();
+                }
+            });
+        }
+
+        function sendMessage() {
+            let input = document.getElementById("questionInput");
+            let question = input.value.trim();
+            if (!question) return;
+
+            sendQuestionToBackend(question, false, false);
+        }
+
+        function createRecognition() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+            if (!SpeechRecognition) {
+                alert("Speech Recognition is not supported in this browser. Use Chrome.");
+                return null;
+            }
+
+            let rec = new SpeechRecognition();
+            rec.lang = "en-US";
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            rec.continuous = false;
+
+            rec.onstart = function() {
+                isListening = true;
+                updateVoiceStatus("Listening...");
+            };
+
+            rec.onresult = function(event) {
+                let text = event.results[0][0].transcript;
+                document.getElementById("questionInput").value = text;
+                updateVoiceStatus("Heard: " + text);
+                isListening = false;
+
+                sendQuestionToBackend(text, true, true);
+            };
+
+            rec.onerror = function(event) {
+                isListening = false;
+
+                if (!voiceModeActive || stopRequested) {
+                    updateVoiceStatus("Voice stopped");
+                    return;
+                }
+
+                if (event.error === "no-speech") {
+                    updateVoiceStatus("No speech detected. Listening again...");
+                    setTimeout(function() {
+                        if (voiceModeActive && !stopRequested) {
+                            startListeningLoop();
+                        }
+                    }, 800);
+                } else {
+                    updateVoiceStatus("Voice error: " + event.error);
+                }
+            };
+
+            rec.onend = function() {
+                isListening = false;
+
+                if (voiceModeActive && !stopRequested) {
+                    // If onresult already sent question, restart happens after answer is spoken.
+                    // So onend here should do nothing extra.
+                } else {
+                    updateVoiceStatus("Voice stopped");
+                }
+            };
+
+            return rec;
+        }
+
+        function startListeningLoop() {
+            if (!voiceModeActive || stopRequested) return;
+            if (isListening) return;
+
+            if (!recognition) {
+                recognition = createRecognition();
+                if (!recognition) return;
+            }
+
+            try {
+                recognition.start();
+            } catch (e) {
+                // Prevent crash when recognition is already starting
+            }
+        }
+
+        function startVoiceMode() {
+            if (voiceModeActive) {
+                updateVoiceStatus("Voice is already active");
+                return;
+            }
+
+            recognition = createRecognition();
+            if (!recognition) return;
+
+            voiceModeActive = true;
+            stopRequested = false;
+            updateVoiceStatus("Voice mode started");
+            alert("Voice mode started. You can now ask multiple questions. Press Stop Voice when you are done.");
+
+            setTimeout(function() {
+                startListeningLoop();
+            }, 500);
+        }
+
+        function stopVoiceMode() {
+            stopRequested = true;
+            voiceModeActive = false;
+
+            if (recognition) {
+                try {
+                    recognition.stop();
+                } catch (e) {}
+            }
+
+            window.speechSynthesis.cancel();
+            updateVoiceStatus("Voice is off");
+        }
+
+        function speakAdvice() {
+            let text = document.getElementById("adviceText").textContent;
+            speakText(text);
+        }
+
+        function speakExplanation() {
+            let text = document.getElementById("explanationText").textContent;
+            speakText(text);
+        }
+
+        function speakLastReply() {
+            let text = document.getElementById("latestReplyText").value;
+            if (!text || text.trim() === "") {
+                alert("No chatbot reply yet.");
+                return;
+            }
+            speakText(text);
+        }
+
+        document.getElementById("sendBtn").addEventListener("click", sendMessage);
+        document.getElementById("startVoiceBtn").addEventListener("click", startVoiceMode);
+        document.getElementById("stopVoiceBtn").addEventListener("click", stopVoiceMode);
+        document.getElementById("speakAdviceBtn").addEventListener("click", speakAdvice);
+        document.getElementById("speakExplanationBtn").addEventListener("click", speakExplanation);
+        document.getElementById("speakLastReplyBtn").addEventListener("click", speakLastReply);
+
+        document.getElementById("questionInput").addEventListener("keydown", function(event) {
+            if (event.key === "Enter") {
+                sendMessage();
+            }
+        });
+
+        window.addEventListener("load", function() {
+            let autoText = document.getElementById("autoSpeechText").value;
+            if (autoText && autoText.trim() !== "") {
+                setTimeout(function() {
+                    speakText(autoText);
+                }, 700);
+            }
+        });
+    </script>
+</body>
+</html>

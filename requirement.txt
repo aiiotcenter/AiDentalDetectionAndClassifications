@@ -1,0 +1,16 @@
+tensorflow
+opencv-python
+numpy
+scikit-learn
+pandas
+joblib
+pyttsx3
+transformers
+sentencepiece
+torch
+accelerate
+pillow
+flask
+tensorflow
+protobuf==6.31.1
+google-generativeaip
